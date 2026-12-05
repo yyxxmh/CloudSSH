@@ -13,7 +13,7 @@
 
 CloudSSH is a serverless Web SSH terminal built on Cloudflare Workers. Users connect to SSH servers through a browser-based terminal UI with integrated SFTP file management and AI Agent assistant.
 
-当前版本：`2.14.0`；根目录与 `frontend/package.json` 版本必须同步，更新说明见 `CHANGELOG.md`。
+当前版本：`2.14.3`；根目录与 `frontend/package.json` 版本必须同步，更新说明见 `CHANGELOG.md`。
 
 ## Architecture
 
@@ -60,6 +60,7 @@ src/
 │   ├── agent/        # AI Agent system
 │   │   ├── core.ts       # Responses Agent orchestration, run lifecycle, safe tool execution
 │   │   ├── responses-client.ts # 唯一 Responses HTTP/SSE、原生续接、有界能力兼容与严格完成语义
+│   │   ├── responses-provider-presets.ts # 按规范 HTTPS 基址匹配的内置服务商请求头预设
 │   │   ├── responses-errors.ts # 上游错误参数分类与 Retry-After（不保留原始错误正文）
 │   │   ├── context.ts    # 普通会话、原生工具配对、历史编辑与近期交互保留
 │   │   ├── context-limits.ts # 上下文大小限制与共享 Token 估算
@@ -485,6 +486,8 @@ release: 发布 vX.Y.Z <主题>版本（如 `release: 发布 v1.10.2 工作流�
 
     **协议与诊断**：仅对明确不支持的可选参数有界兼容，不移除 `store:false`、工具或凭据边界；保留 HTTP 瞬时重试和完整完成语义。Base URL 绑定及同源校验不变。普通错误仅简短本地化展示，详细白名单诊断仍只在 `DEBUG_MODE=true` 时输出网页终端，不输出原始服务商错误。详见 `docs/agent-context-memory.md`。
 
+    **服务商预设**：在同一个 Responses 客户端发包前追加必要请求头，按规范化后的完整 HTTPS 基址匹配，不猜测服务商、不改写 URL、不跟随重定向。OpenCode Go 仅匹配 `https://opencode.ai/inference/go/openai/v1`；使用 CloudSSH 自身 User-Agent 和随机 `x-opencode-session`。主对话跨轮、工具续接和重试保持标识，重置轮换；摘要和后台记忆每次逻辑请求另用随机 ID，HTTP 重试复用，均不持久化。默认请求、凭据绑定、DNS 校验、提示词和工具策略不变；不提供任意请求头配置或客户端身份仿冒。
+
 41. **SFTP 上传续传、下载上限、校验与目录删除** - 下载保持 500MiB 上限，stat 为 0/未知时也必须按实际读取字节检查；恰好到达上限时最多探测额外 1 字节区分 EOF 与超限，超限报错并关闭句柄，不发送额外数据。前端下载结束/失败/取消统一释放分片和文件名，不能在队列空闲时保留大文件内存。上传按远端已写入大小续传，失败或取消时保留部分文件；浏览器通过 `sha256-stream.ts` 流式计算完整文件（含续传前缀）哈希，不得恢复整文件内存读取。上传完成后在远端校验工具可用时比对 SHA-256，不可用时不因校验本身阻止成功。直连/隧道窗口与 ACK 必须使用共享策略（见 #38），4 秒 ACK 等待恢复仍受最大窗口限制，不得无限放开。非空目录删除先尝试 `rmdir`，通用 `Failure` 才触发递归遍历；它不是 `ENOTEMPTY` 的确切证明，权限等失败仍应报告。目录句柄必须关闭，跳过 `.` / `..`，拒绝带路径分隔符/NUL 的子条目，符号链接按文件删除而非递归进入。`SFTPDeleteBudget` 整棵树共享上限：50,000 条目、16MiB 累计条目估算内存、100,000 次请求（含预留 CLOSE）、深度 64、5 分钟；每目录最多 10,000 条目与 8MiB 估算内存，READDIR 最多 1024 次、连续 3 次空批次即失败。截断/预算耗尽必须明确报错，不对截断目录做部分删除；此前已完成的兄弟目录/文件删除不会回滚。deadline 传入 OPENDIR/READDIR/REMOVE/RMDIR 请求等待，超时后最多额外 5s 做一次句柄清理；清理失败仍不能保证远端句柄成功释放。UI 列表保留 2000 条上限，计数恰好到上限时再读 EOF 区分完整与截断。
 
     **SFTP 软链接导航（#186）**：双击、右键打开与编辑入口仅对所打开的软链接按需 `STAT`（跟随链接），目录进入、文件按目标大小沿用编辑/串行下载；不为整份目录列表逐项查询。`SFTPLinkResolver` 最多保留一个 15s 在途请求，使用随机 `requestId` 与原路径绑定，Worker 成功及错误响应均回传有界 ID；带 ID 的迟到响应不得交给编辑器的无 ID 冲突检查。导航、面板隐藏/销毁和连接切换/关闭均取消待决打开。绝对路径直接 `OPENDIR` 并原样返回，保留 `/root/to_dir` 等逻辑路径及返回上级语义；仅初始主目录/相对路径使用 `REALPATH`。目标类型只用于打开，不得改写目录条目的 `type/isDir/isLink`，删除目录链接始终发送 `sftp_delete` 删除链接本身，绝不能据目标类型触发递归删除。
@@ -524,7 +527,7 @@ release: 发布 vX.Y.Z <主题>版本（如 `release: 发布 v1.10.2 工作流�
 - Windows 直连发送等待两个独立条件：WASM 已读累计 ACK 留出的 1MiB 硬额度，以及 Pion `BufferedAmount`（含 SCTP 已入队和未确认）在当前拥塞窗口 + 32KiB、最多 1MiB 的软额度内；每片仍 ≤16KiB，TCP 只额外读一片。由缓冲低水位或已读 ACK 唤醒，安装阈值后复查防丢唤醒；等待仍有 25s 上限，取消即释放。同一个有序可靠通道，不丢字节、不调 SCTP 的拥塞/重传算法或设置画质；直连浏览器在已读增量达 64KiB 或 8ms 回累计 ACK，Worker 中继保留 16ms 进度合并。调度与工具栏读数完全分离，界面继续默认单指标、展开详情。`TestLimitedDesktopInteraction` 仅回环限速验证模拟交互，不能当作公网输入到画面的测量。
 
 - WebRTC 固定使用 Cloudflare 的 STUN `3478/UDP` 与官方备用 `53/UDP`，没有 TURN；备用端口只帮助获得候选，不替代两端对等 UDP。保留约 14s 浏览器与 23s Worker 协商预算、证书和严格的 RDP 前置回退边界。失败预检只在浏览器 Console 输出一次白名单阶段/原因/ICE 状态/时长和候选类型数量；Windows 仅记录固定原因。不输出 SDP、IP、凭据或票据，不上报日志、不弹选路提示。实机 `checking` 后未出现 `failed` 不能单凭此判断代理。
-- 常驻 WebRTC 直连（[安装与验证](docs/rdp-peer.md)）：删除手动配对码原型；部署端不读 Secret，`RdpAuthorityDO` 自生成 32 字节签名根。新建 Windows 后显式点击「下载并绑定此设备」已经表示授权；同源 POST `connector-setup` 只把当前设备、修订与源绑定的 15 分钟单次 e3 授权放进专用 ZIP，不存明文、不缓存、不改原 EXE 字节。完整解压后安装器只读取自身同目录固定文件。注册锁定一个 Ed25519 密钥，Windows 服务首次签名单次待机挑战成功才自动提交绑定；已绑定设备不得被下载或重试覆盖。同一密钥只允许恢复丢失结果，旧手动授权不得升级成自动绑定，既有 d2 身份与证书保留；设备身份不等于用户登录。账号/设备/源分离，Access 机器路径仍必须可信原生准入。`RdpDevices` 在 UserDBDO 用 SQLite 注册并用 Hibernation WebSocket 维持待机，精确 ping 自动回应，绝不触发连接或发桌面数据。每次同源「打开桌面」重新出票，绑定传输、设备 ID、修订与浏览器，待机只接收一次性邀请，活动会话 12s 认证续租、设备端独立 35s 截止、保留两小时及用户空闲约束。解绑/删设备/换目标立即关闭并作废；仅改名称/登录保留身份但关闭旧会话。信令有界、SDP 不落盘、不接收二进制，桌面数据/ACK 只走有序 WebRTC 或既有中继。三种线路均可在同一账户设备上配置 WebRTC；公网直连和 Tunnel 是各自的备用路线，由已保存配置确定。只有在启动 FreeRDP、发送 RDP 字节之前直连失败才静默回退，不因证书、登录或已建立会话断线改线。桌面首帧后显示所选路径；WebRTC 线路 RTT 与桌面通道探针分列，普通中继不冒充 ICE 延迟。编辑时「WebRTC直连配置」置于连接栏主机输入框下，在「连接器」模式置于同列说明旁；未保存的新目标不签发安装包。安装引导仅显示当前步骤，将时效、绑定范围和测试校验放入折叠「安装须知」，未签名提示始终在测试下载前可见；绑定成功后不再显示安装说明。「连接器」模式从不经 Worker 拨号，无公网目标；首个会话仍在 CredSSP 前独立核对 Windows 证书。TLS/NLA、ACK、背压与禁止 TURN 不变。Go `tools/rdp-peer/` 的 Windows x64 服务运行于 LocalService，独立 SID/ACL、DPAPI、可卸载，仅拨 `127.0.0.1:3389`，不属于 SSH 工作区。`scripts/test-rdp-peer.mjs` 回环互操作不替代真机。
+- 常驻 WebRTC 直连（[安装与验证](docs/rdp-peer.md)）：删除手动配对码原型；部署端不读 Secret，`RdpAuthorityDO` 自生成 32 字节签名根。新建 Windows 后显式点击「下载并绑定此设备」已经表示授权；同源 POST `connector-setup` 只把当前设备、修订与源绑定的 15 分钟单次 e3 授权放进专用 ZIP，不存明文、不缓存、不改原 EXE 字节。完整解压后安装器只读取自身同目录固定文件。注册锁定一个 Ed25519 密钥，Windows 服务首次签名单次待机挑战成功才自动提交绑定；已绑定设备不得被下载或重试覆盖。同一密钥只允许恢复丢失结果，旧手动授权不得升级成自动绑定，既有 d2 身份与证书保留；设备身份不等于用户登录。账号/设备/源分离，Access 机器路径仍必须可信原生准入。`RdpDevices` 在 UserDBDO 用 SQLite 注册并用 Hibernation WebSocket 维持待机，精确 ping 自动回应，绝不触发连接或发桌面数据。每次同源「打开桌面」重新出票，绑定传输、设备 ID、修订与浏览器，待机只接收一次性邀请，活动会话 12s 认证续租、设备端独立 35s 截止、保留两小时及用户空闲约束。解绑/删设备/换目标立即关闭并作废；仅改名称/登录保留身份但关闭旧会话。信令有界、SDP 不落盘、不接收二进制，桌面数据/ACK 只走有序 WebRTC 或既有中继。三种线路均可在同一账户设备上配置 WebRTC；公网直连和 Tunnel 是各自的备用路线，由已保存配置确定。只有在启动 FreeRDP、发送 RDP 字节之前直连失败才静默回退，不因证书、登录或已建立会话断线改线。桌面首帧后显示所选路径；WebRTC 线路 RTT 与桌面通道探针分列，普通中继不冒充 ICE 延迟。编辑时「WebRTC直连配置」置于连接栏主机输入框下，在「连接器」模式置于同列说明旁；未保存的新目标不签发安装包。安装引导仅显示当前步骤，将时效、绑定范围和测试校验放入折叠「安装须知」，未签名提示始终在测试下载前可见；绑定成功后不再显示安装说明。「连接器」模式从不经 Worker 拨号，无公网目标；首个会话仍在 CredSSP 前独立核对 Windows 证书。TLS/NLA、ACK、背压与禁止 TURN 不变。Go `tools/rdp-peer/` 的 Windows x64 服务运行于 LocalService，独立 SID/ACL、DPAPI、可卸载，仅拨站点授权的本机回环 RDP 端口（默认 3389），不属于 SSH 工作区。`scripts/test-rdp-peer.mjs` 回环互操作不替代真机。
 
 - 证书确认（#216）：首次信任及明确换信共用有界等待；新客户端用票据控制帧 `certRotation: true` 声明可处理已有指纹的确认，旧客户端的行为不变。上游读 EOF、读异常和写失败走同一有界保持路径，关闭上游但保留浏览器确认与续租。浏览器确认限 85s、中继限 90s；尚未收到 `cert_wait` 时最多保持 5s，重复消息不能延长。只有信任已保存且收到中继 `cert_reconnect`，父工作区才可重连一次；新运行帧必须核对确认后的设备修订与 SHA-256 指纹后才能出票，重连 TLS 叶证书再次变化直接拒绝，不二次换信。禁止 iframe 自行刷新或按字节数、一般断线、租约失效、NLA/FreeRDP 错误猜测重试。租约失效与上游中断分别提示，不记为 Windows 主动关闭。
 
@@ -536,7 +539,7 @@ release: 发布 vX.Y.Z <主题>版本（如 `release: 发布 v1.10.2 工作流�
 
 - RDP 的 WinPR 浏览器客户端按 MS-NLMP §3.3.2 签发 NTLMv2 响应：沿有界 AV 列表到 `MsvAvEOL`（含结束项）再加 `Z(4)`，不能把缓冲区容量或固定截去若干字节当作实际长度。同时随包 LibreSSL 4.3.3 在 `ssl/ssl_tlsext.c` 为非 DTLS 的 TLS 1.3 客户端通告 `psk_key_exchange_modes`（`psk_dhe_ke`，保持 `tlsext_psk_client_needs` 为 0 不启用 PSK 恢复，不强制降级 TLS 1.2），避免 Server 2025 Schannel 在 TLS 1.3 CredSSP 阶段跳过票据或静默超时。两项修正在 `scripts/build-freerdp.sh` 应用；`rdp-native-input.spec.ts` 校验 ClientHello 扩展 `45` 与 `pyspnego` 双向绑定（显式 `CLOUDSSH_TEST_CREDSSP_PYTHON` 启用 TLS 1.2/1.3 到 MCS 即止，禁止记录令牌、读取委托凭据或联网访问 Windows；参考端通过不等于目标机首帧）。
 
-- RDP 端口（#208）：直连用与 SSH 相同的主机／端口布局；Tunnel 禁用隐藏端口并由 cloudflared 配置。旧设备的 `rdp_profile_options` 幂等补列，默认为 3389；编辑省略端口保留原直连端口，不能静默切回 3389。改端口重置凭据继承、TOFU 和最近连接，撤销旧票据/租约。仅以 UserDB claim 的权威端口出站；旧中继不领取非默认端口租约，WASM 的 `/v:127.0.0.1:3389` 只是适配器占位。仅保存的 `direct` 设备且最终出票走 `relay` 时，以同源、同修订档案的规范主机（无端口、裸 IPv6）设置 FreeRDP `/server-name`，构造 CredSSP `TERMSRV/<host>`；DNS 名也用于 TLS SNI，IP 字面量不发 SNI。不把 Tunnel 入口或连接器标签当作 Windows 身份，不探测 PTR 或从证书猜名；保留实际 TLS 指纹与 NLA 门控。已核验证书后首帧前的公网 TCP 中继 EOF/读失败/写失败仅映射为固定本地提示，不回显原始关闭原因、不据此归因。
+- RDP 端口（#208）：直连用与 SSH 相同的主机／端口布局；Tunnel 禁用隐藏端口并由 cloudflared 配置。旧设备的 `rdp_profile_options` 幂等补列，默认为 3389；编辑省略端口保留原直连端口，不能静默切回 3389。改端口重置凭据继承、TOFU 和最近连接，撤销旧票据/租约。仅以 UserDB claim 的权威端口出站；旧中继不领取非默认端口租约，WASM 的 `/v:127.0.0.1:3389` 只是适配器占位。WebRTC 连接器默认复用已保存的公网直连 `port`，无此端口时用 3389；表单只填一次，留空用 3389，不能推断 NAT 内外端口映射。同一目标保留旧 `connector_port` 的非默认覆盖值（3389 表示自动）；只改变有效本机覆盖端口时重置 TOFU 和最近连接、撤销旧票据/租约，但保留绑定。待机以白名单 `X-RDP-Device-Caps: port-v1` 声明能力（仅特性提示，签名挑战仍是授权），邀请仅向具备能力的设备携带非默认权威端口；旧连接器的非默认端口出票被快速拒绝 `peer_port_unsupported`（有备用线路则静默回退中继，纯连接器模式显示升级提示）。连接器仍仅拨 127.0.0.1 回环，端口经 `isRdpPort` 校验。仅保存的 `direct` 设备且最终出票走 `relay` 时，以同源、同修订档案的规范主机（无端口、裸 IPv6）设置 FreeRDP `/server-name`，构造 CredSSP `TERMSRV/<host>`；DNS 名也用于 TLS SNI，IP 字面量不发 SNI。不把 Tunnel 入口或连接器标签当作 Windows 身份，不探测 PTR 或从证书猜名；保留实际 TLS 指纹与 NLA 门控。已核验证书后首帧前的公网 TCP 中继 EOF/读失败/写失败仅映射为固定本地提示，不回显原始关闭原因、不据此归因。
 - RDP 双栈直连与 DDNS：`parseRdpDirectHost` 共享规范域名/字面量，保存稳定主机名，不保存 DNS 结果。不复用 SSH 的宽松查验：`rdp-direct-dns.ts` 在每次拨号并行读取固定 DoH 源的 A/AAAA，预算 2.5s、每响应 ≤12KiB / 64 条；解析失败、截断、无地址或任何非公网记录则拒绝。仅传已验证字面量给 `connect`，至多 3 个、IPv4 与 IPv6 交错尝试，所有失败或取消的 socket 及时清理。仅 TCP 建连前可回退；DNS 改址不改已存目标或 TOFU，任何证书不匹配仍在 CredSSP 前拒绝。私网目标仍走 Tunnel，不能放宽 Worker 直连；真实 IPv6/AAAA-only/双栈首帧须用部署后的 Worker 与授权 Windows 验收。
 - RDP 键鼠：打开工作区时不要默认聚焦「返回」。首帧与全屏切换后交还画布焦点，保留明确选择的返回按钮和证书弹窗；RDP 模态期间 SSH 的 Esc 返回快捷键不得改变底层视图。仅在就绪画布上取消右键菜单及前进/后退侧键的浏览器默认行为，不截断 SDL 指针事件、不屏蔽站点导航。FreeRDP 启动前在 MEMFS 写入 `SDL_KeyModMask: ["KMOD_NONE"]` 禁用本地快捷键，不用 JS 改写远端扫描码；更新随包客户端时用 `rdp-native-input.spec.ts` 验证其实际读取路径。
 

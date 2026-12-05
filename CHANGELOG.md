@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.3] - 2026-12-05
+
+### Added
+
+- **Agent 服务商预设**：在同一个标准 Responses 客户端中集中处理已知服务商的专用请求头。默认请求、运维提示词、SSH/SFTP 工具和数据库保持不变。
+
+### Fixed
+
+- **OpenCode Go 会话头**：在 AI 配置中使用官方基址 `https://opencode.ai/inference/go/openai/v1` 时，自动发送 `x-opencode-session`，不再需要手填请求头。同一对话的多轮、工具续接和重试复用会话标识，其他基址不受影响。详见 [Agent 接入说明](docs/agent-context-memory.md#opencode-go)。关联 Issue：[#225](https://github.com/newbietan/CloudSSH/issues/225)。
+
+## [2.14.2] - 2026-12-04
+
+### Added
+
+- **CloudSSH App v1.0.0 云端 SSH 搜索**：从已配对设备按名称、主机或标签搜索本人完整目录，先筛选再分页，支持按名称或最近连接排序。
+- **移动端最近连接同步**：SSH Shell 就绪后，App 可通过签名请求更新与网页共用的最近成功连接时间。Worker 核对当前账户、设备授权和档案修订后记录时间，沿用现有数据库字段。
+
+### Changed
+
+- **移动端能力声明**：设备账号接口声明目录搜索和连接历史能力，保留旧 App 使用的按 ID 分页及现有配对协议。沿用移动设备绑定的 `v5` 迁移。
+
+### Fixed
+
+- **移动网页终端菜单**：统一标签操作菜单的测量宽度和显示宽度，避免贴近屏幕边缘时在入场动画中越界。
+
+## [2.14.1] - 2026-12-04
+
+### Added
+
+- **WebRTC 直连支持自定义 RDP 监听端口**：连接器按站点授权的端口拨 Windows 本机回环地址，无需公开 RDP 端口。非默认端口需要支持 `port-v1` 的新版 Windows 连接器；旧版在有备用线路时于预检阶段回退中继。详见 [Windows 连接器指南](docs/rdp-peer.md)。
+
+### Changed
+
+- **RDP 端口只填一次**：移除独立的「本机 RDP 端口」输入。WebRTC 复用已保存的公网直连端口，未提供时使用 `3389`；保留同一目标已有的非默认本机端口覆盖。公网 NAT 的内外端口不同时，不自动推断映射。
+
 ## [2.14.0] - 2026-12-01
 
 ### Added
