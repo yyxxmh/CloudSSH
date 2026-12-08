@@ -1,5 +1,7 @@
+import type { LegacyRsaRetry } from '../../src/known-hosts-schema';
 import { AIConfigPanel } from './ai-config';
 import { openAdminHashGeneratorDialog } from './admin-hash-generator';
+import { closeAdminGitHubBinding, consumeAdminGitHubReturn, openAdminGitHubBinding } from './admin-github-binding';
 import { ConnectionForm } from './auth-form';
 import { type AppConfig, type InitialUser, isInitialUser, loadInitialAppState } from './app-bootstrap';
 import { clearLegacyAgentSessionDrafts, clearUserAgentSessionDrafts } from './agent/session-draft';
@@ -15,7 +17,7 @@ import {
 } from './share-session';
 import { SnippetManager } from './snippet-manager';
 import { TabManager } from './tab-manager';
-import type { SSHHostInfo, SSHTerminal } from './terminal';
+import type { ReconnectWebSocketFactory, SSHHostInfo, SSHTerminal } from './terminal';
 import {
   applyBuiltInTheme,
   applyImportedTheme,
@@ -133,7 +135,8 @@ function getTabManager(): TabManager {
         getTabManager().runAfterTransferConfirmation(() => {
           const { terminal } = showTerminalWithNewTab(tab.label, tab.hostInfo);
           terminal.mount();
-          const reconnectFactory = () => requestSavedServerWebSocket(serverId, tab.hostInfo?.cfSshCaTeam);
+          const reconnectFactory: ReconnectWebSocketFactory = (retry) =>
+            requestSavedServerWebSocket(serverId, tab.hostInfo?.cfSshCaTeam, retry);
           terminal.connectWithWebSocket(ws, tab.hostInfo, { reconnectFactory });
         }, undefined, () => ws.close(1000));
       } catch (e) {
@@ -291,6 +294,12 @@ function deactivateTerminalView(): void {
 }
 
 function showAuthSection(): boolean {
+  closeAdminGitHubBinding();
+  const bindingButton = document.getElementById('admin-github-binding-btn') as HTMLButtonElement | null;
+  if (bindingButton) {
+    bindingButton.hidden = true;
+    bindingButton.onclick = null;
+  }
   mcpManager.setIdentity(null);
   mobileDevicesManager.setIdentity(null);
   if (!appConfig) return false;
@@ -325,6 +334,12 @@ function showAuthSection(): boolean {
 
 function showUserSpace(user: InitialUser, config: AppConfig): void {
   deactivateTerminalView();
+  const bindingButton = document.getElementById('admin-github-binding-btn') as HTMLButtonElement;
+  const canManageAdminBinding =
+    user.login_method === 'password' &&
+    (config.adminGitHubBindingEnabled === true || config.authMode === 'password');
+  bindingButton.hidden = !canManageAdminBinding;
+  bindingButton.onclick = canManageAdminBinding ? () => void openAdminGitHubBinding(config) : null;
   mcpManager.setIdentity(serverOwnerKey(user), config.authMode);
   mobileDevicesManager.setIdentity(config.mobilePairingEnabled === true ? `${serverOwnerKey(user)}:${user.id}` : null);
   const previousGithubId = currentGithubId;
@@ -476,8 +491,8 @@ function showTerminalFromServer(wsUrl: string, serverName: string, hostInfo?: SS
   const ws = new WebSocket(wsUrl);
   ws.binaryType = 'arraybuffer';
   const serverId = hostInfo?.serverId;
-  const reconnectFactory = serverId
-    ? () => requestSavedServerWebSocket(serverId, hostInfo?.cfSshCaTeam)
+  const reconnectFactory: ReconnectWebSocketFactory | undefined = serverId
+    ? (retry) => requestSavedServerWebSocket(serverId, hostInfo?.cfSshCaTeam, retry)
     : undefined;
   terminal.connectWithWebSocket(ws, hostInfo, { reconnectFactory });
 }
@@ -507,7 +522,8 @@ function showSharedTerminal(claim: ClaimedShare): void {
 
 async function requestSavedServerWebSocket(
   serverId: number,
-  cfSshCaTeam?: string | null
+  cfSshCaTeam?: string | null,
+  legacyRsaRetry?: LegacyRsaRetry
 ): Promise<WebSocket> {
   let ephemeralCredential: string | undefined;
   if (cfSshCaTeam) {
@@ -515,10 +531,12 @@ async function requestSavedServerWebSocket(
     ephemeralCredential = `${creds.privateKey}\n${creds.certificate}`;
   }
 
+  const body = ephemeralCredential || legacyRsaRetry
+    ? JSON.stringify({ ephemeralCredential, legacyRsaRetry }) : undefined;
   const response = await fetch(`/api/servers/${serverId}/connect`, {
     method: 'POST',
-    headers: ephemeralCredential ? { 'Content-Type': 'application/json' } : undefined,
-    body: ephemeralCredential ? JSON.stringify({ ephemeralCredential }) : undefined,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body,
   });
   if (!response.ok) {
     const contentType = response.headers.get('content-type') || '';
@@ -528,7 +546,8 @@ async function requestSavedServerWebSocket(
     throw new Error(message || `Connection failed (${response.status})`);
   }
 
-  const { wsUrl } = (await response.json()) as { wsUrl?: unknown };
+  const { wsUrl, verifyLegacyRsa } = (await response.json()) as { wsUrl?: unknown; verifyLegacyRsa?: unknown };
+  if (legacyRsaRetry && verifyLegacyRsa !== true) throw new Error(t('terminal.hostKeyRsaRetryFailed'));
   if (typeof wsUrl !== 'string' || !validateWsUrl(wsUrl)) {
     throw new Error(t('server.invalidWs'));
   }
@@ -1185,6 +1204,7 @@ async function init(): Promise<void> {
         void restoreCloudTheme(initialThemeSelection, themeSelectionRevision);
       } else if (!showAuthSection()) return;
       finishAppLoading();
+      consumeAdminGitHubReturn(state.config, state.user?.login_method === 'password');
     } catch {
       // Unknown configuration/authentication is not permission to show an anonymous form.
       loadingStatus.classList.add('hidden');

@@ -13,7 +13,7 @@
 
 CloudSSH is a serverless Web SSH terminal built on Cloudflare Workers. Users connect to SSH servers through a browser-based terminal UI with integrated SFTP file management and AI Agent assistant.
 
-当前版本：`2.14.4`；根目录与 `frontend/package.json` 版本必须同步，更新说明见 `CHANGELOG.md`。
+当前版本：`2.14.7`；根目录与 `frontend/package.json` 版本必须同步，更新说明见 `CHANGELOG.md`。
 
 ## Architecture
 
@@ -44,13 +44,16 @@ src/
 │   ├── share-audit-writer.ts    # 分享审计事件投递、防抖刷新与关闭留痕
 │   ├── direct-tcpip-stream.ts # RFC 4254 direct-tcpip 背压字节流，用于嵌套 SSH 跳板链
 │   ├── tunnel-stream.ts       # 出站 Cloudflare 隧道 WebSocket 全双工流适配器
-│   ├── sftp-handler.ts    # SFTP ops, bounded upload/resume/checksum, concurrent download, recursive deletion
+│   ├── sftp-handler.ts    # SFTP ops, bounded upload/resume/checksum, concurrent download, streaming ZIP archive download, recursive deletion
+│   ├── sftp-zip.ts        # O(1) 载荷内存流式 ZIP 2.0 写入器（STORE + Bit 3 数据描述符 + UTF-8 + Zip-Slip 防护）
+│   ├── sftp-archive-budget.ts # 打包下载整棵树的条目/内存/请求/深度/总字节/时间预算
 │   ├── sftp-delete-budget.ts # 整棵删除树的条目/估算内存/请求/深度/时间预算
 │   ├── user-db.ts    # UserDBDO - 用户存储与持久化记忆队列 Alarm 消费
 │   ├── server-memory-store.ts # 统一记忆存储、基本版本检查与 Alarm 后台重试
 │   ├── server-tags.ts # 服务器标签规范化与 SQLite JSON 序列化
 │   ├── os-detect.ts  # 远端操作系统输出解析、规范 key 与持久化白名单
-│   ├── auth.ts       # 认证模式解析（单管理员密码/GitHub 互斥）+ OAuth 流程 + Session 中间件 + 密码登录
+│   ├── auth.ts       # 认证模式解析、OAuth、会话与单管理员密码登录
+│   ├── admin-binding.ts / admin-binding-state.ts # 管理员 GitHub 绑定/换绑、一次性 OAuth 意图与 -1 UserDB 权威映射
 │   ├── mcp.ts / mcp-auth.ts / mcp-tools.ts # 无状态 MCP、个人 Token 入口与工具 schema
 │   ├── mcp-execution.ts # MCPExecutionDO：无头 exec/SFTP 与短空闲有界连接池
 │   ├── mcp-store.ts / mcp-sftp.ts # Token 摘要、近期活动与有界文本文件操作
@@ -95,16 +98,19 @@ src/
 │   └── sftp-types.ts # SFTP protocol constants and types
 ├── version.ts        # 构建版本、稳定版语义比较与更新检测共享常量
 ├── mcp-schema.ts     # 个人 MCP 权限、预算、Token 输入与有界请求读取
+├── known-hosts-schema.ts # 主机指纹与绑定精确路由的一次性 RSA-SHA2 验证输入
 ├── ai-endpoint.ts    # Responses API 根地址校验与规范化纯函数
 ├── ai-model-policy.ts # 前后端共享的模型上下文/输出 Token 预算与范围校验
 ├── agent-response-diagnostics.ts # 调用阶段、参数、错误码与本地请求 UUID 的共享诊断白名单
 ├── agent-session-state.ts # 同一 SSH 会话内 Agent 短线恢复状态类型、32K 字符上限与前端校验
 ├── server-memory-schema.ts # Unified server memory schema for work logs and knowledge entries
 ├── share-resume-schema.ts  # One-time share session re-attach challenge and resume token schema
+├── sftp-download-policy.ts # Browser/Worker shared SFTP archive download limits, path validation, and zip naming
 ├── sftp-upload-policy.ts   # Browser/Worker shared bounded upload windows, write concurrency and progress ACK policy
 ├── terminal-output-policy.ts # Browser/Worker shared terminal output in-flight limit and receipt ACK deadlines
 ├── theme-schema.ts   # Theme V4 shared validation（外观/背景/效果/版式模块、白名单与读性遮罩下限）
 ├── snippet-schema.ts # Command snippet shared validation, limits, and normalization (UserDBDO + localStorage)
+├── credential-schema.ts # SSH 凭据库共享校验、限额与元数据 DTO（仅 password/publickey，禁止原地改类型）
 ├── mobile-shortcuts-schema.ts # 移动端终端快捷键共享定义、预设池与 Schema 校验纯函数
 └── types.ts          # Shared TypeScript type definitions
 
@@ -139,7 +145,7 @@ frontend/
 │   ├── mobile-shortcuts-manager.ts # 移动端快捷键管理器与可视化配置弹窗（云端同步 + 本地镜像双写）
 │   ├── mobile-devices.ts # 网页一次性绑定二维码、六位确认、逐设备管理；本地 qrcode-generator@2.0.4，无第三方二维码服务
 │   ├── mobile-input.ts    # Pure iOS IME diff and one-shot modifier helpers
-│   ├── known-hosts.ts     # 已验证主机指纹消息校验、本地/云端 TOFU 持久化
+│   ├── known-hosts.ts     # 已验证主机指纹/密钥类型校验、本地/云端条件写入
 │   ├── device-identity.ts # 分享会话秒级恢复设备非可导出 ECDSA P-256 身份密钥生成与持久化校验
 │   ├── cf-ssh-ca.ts       # 浏览器端 ECDSA P-256 临时密钥对生成与 Cloudflare SSH CA 签发客户端
 │   ├── tab-manager.ts     # Tab manager (多会话协调、双击重命名、右键上下文菜单、返回终端联动)
@@ -159,7 +165,8 @@ frontend/
 │   ├── password-stretch.ts # 单管理员密码登录浏览器端 PBKDF2 预拉伸（server relief，原始密码不出浏览器）+ 哈希生成纯函数
 │   ├── admin-hash-generator.ts # 管理员密码哈希浏览器内生成器对话框（Dashboard-only 部署无需本地 Node 工具）
 │   ├── api-errors.ts      # 统一 API 错误解析与脱敏展示纯函数
-│   ├── server-list.ts     # Server UI (tags, search, responsive 6/6/3-card pagination, CRUD/connect/duplicate)
+│   ├── server-list.ts     # Server UI (tags, search, responsive 6/6/3-card pagination, CRUD/connect/duplicate, 凭据库引用)
+│   ├── credential-manager.ts # SSH 凭据库管理弹窗（私钥指纹校验/复制、轮换确认、引用计数与删除拦截）
 │   ├── share-manager.ts   # Owner UI for creating, revoking, and auditing one-time shares
 │   ├── share-session.ts   # Public one-time share landing and claim flow
 │   ├── custom-theme-manager.ts # 多套自定义主题库管理与交互对话框
@@ -314,10 +321,11 @@ Required for optional features (configured in `wrangler.toml` or Cloudflare Dash
 | `/api/auth/callback` | GET | No | OAuth callback, creates user + session |
 | `/api/auth/logout` | POST | No | Logout, clears session |
 | `/api/auth/me` | GET | Yes | Returns current user info |
-| `/api/auth/password/login` | POST | No | 单管理员密码登录（密码模式专用；同源 Origin 校验 + Turnstile 可选 + DO 持久化节流 + 恒时比对） |
+| `/api/auth/password/login` | POST | No | 单管理员密码登录（同源 Origin 校验 + Turnstile 可选 + DO 持久化节流 + 恒时比对）；已绑定则进入 GitHub 用户库 |
+| `/api/auth/admin/github[/start]` | GET/POST/DELETE | Yes | HTTPS 管理员绑定状态、重验密码开始、明确确认或取消；复用已有 GitHub 回调 URL，各阶段按会话及绑定代际隔离 |
 | `/api/servers` | GET/POST | Yes | List or create saved servers（含 `tags` 与可选 `jump_server_id`） |
 | `/api/servers/:id` | PUT/DELETE | Yes | 更新或删除服务器；删除受所有权、跳板和分享门控，事务清理该服务器的记忆、MCP 授权及近期操作 |
-| `/api/servers/:id/connect` | POST | Yes | Generate one-time-token, return WebSocket URL |
+| `/api/servers/:id/connect` | POST | Yes | Generate one-time-token, return WebSocket URL；可显式用 RSA-SHA2 验证一跳的旧指纹 |
 | `/api/servers/:id/memory` | GET | Yes | Read unified server memory (work logs & context knowledge) |
 | `/api/servers/:id/work-logs` | POST | Yes | Create a server work log entry |
 | `/api/servers/:id/work-logs/:logId` | DELETE | Yes | Delete a server work log entry |
@@ -330,7 +338,7 @@ Required for optional features (configured in `wrangler.toml` or Cloudflare Dash
 | `/api/share/claim` | POST | No | Atomically claim a capability token and return a short-lived WebSocket ticket |
 | `/api/user/theme` | GET/PUT/DELETE | Yes | 获取/同步用户多套自定义主题库，或删除单个/全部自定义主题 |
 | `/api/user/mobile-shortcuts` | GET/PUT/DELETE | Yes | 获取、保存或重置用户移动端终端快捷键配置（行级隔离存储于 UserDBDO） |
-| `/api/known-hosts` | GET/POST/DELETE | Yes | Known host fingerprint CRUD (TOFU) |
+| `/api/known-hosts` | GET/POST/PUT/DELETE | Yes | 主机指纹及可空密钥类型；PUT 绑定原指纹，POST 兼容旧客户端 |
 | `/api/snippets` | GET/POST | Yes | List or create command snippets (per-user, max 100) |
 | `/api/snippets/:id` | PUT/DELETE | Yes | Update or delete a command snippet (ownership scoped by user_id) |
 | `/api/ai/config` | GET/PUT | Yes | Get or save AI LLM config |
@@ -438,6 +446,9 @@ release: 发布 vX.Y.Z <主题>版本（如 `release: 发布 v1.10.2 工作流�
 21. **GitHub access policy** - `GITHUB_ALLOWED_USER_IDS` contains stable numeric GitHub IDs and is rechecked during OAuth callback and every session verification; omitted means unrestricted, while an empty or malformed configured value fails closed. `REQUIRE_AUTH=true` disables anonymous SSH and requires a valid session for direct and one-time-token SSH upgrades, but does not terminate already established WebSockets. Never expose the allowlist through `/api/config`.
 22. **SSH jump chains** - Jump hosts are available only to signed-in users through saved-server `jump_server_id` relations. Resolve one immutable outer-to-target chain in UserDBDO, reject cross-user references, cycles, deletion of referenced hops, and more than 3 jump hosts. Apply public-address SSRF checks only to the outermost Cloudflare TCP destination; anonymous clients must never inject `jumpHosts`. Every intermediate SSHSession authenticates without opening a Shell and exposes only RFC 4254 `direct-tcpip`; terminal, SFTP, Agent exec, and OS detection belong to the final session. Preserve nested channel backpressure, close the full chain on any-hop failure, and scope known-host identities by the complete route so equal private addresses behind different bastions do not collide. `DirectTcpipStream` 的远端 EOF/正常 CLOSE 必须先排空已收到但尚未消费的数据，再关闭读取流；远端错误或本地取消才立即丢弃，结束后不再补接收窗口，避免尾包丢失和重复关闭。
 23. **SSH host-key TOFU** - Never publish or persist a first-seen/replacement fingerprint before its KEX host-key signature succeeds. A changed fingerprint must close normally without automatic retry, display the old/new values for explicit user confirmation, and replace only the exact route-scoped identity. Saved-server confirmation must update the cloud record before requesting a fresh one-time token; anonymous confirmation may update only the current in-memory config and local record. Cancellation or persistence failure must leave the previous trust record intact. Initial KEX and rekey must negotiate the host-key algorithm and bind both the returned key type and signature algorithm to that selection; failure closes normally without automatic retry. `host-key.ts` supports OpenSSH Ed25519, RSA-SHA2-256/512 and ECDSA P-256/P-384/P-521 host certificates (RSA wire blobs use ssh-rsa-cert-v01, but signatures must match negotiated RSA-SHA2), capped at 64KiB with bounded nested fields/counts. Certificate signatures (Ed25519/RSA-SHA2/ECDSA CA keys), host type, lifetime and critical options are checked; SHA-1 CA signatures, nested CA certificates and nonempty host critical options are rejected. This is raw-public-key TOFU, NOT CA authorization: embedded CA keys are not trusted, and principals are structurally validated but not treated as CA-authorized host identities. Keep the ORIGINAL certificate blob in exchange hash H; verify KEX with the subject key and fingerprint its canonical RAW public-key blob so renewal does not look like a key change. Every session must fail closed on host-key signature errors, for both raw keys and certificates. Rekey pins the initially accepted raw-key fingerprint; a different key terminates the session without mutation or prompting.
+
+    **已知类型优先（#234）**：每账户、路由、端口仍只固定一个底层公钥指纹；SQLite 幂等补充可空 `key_type`，本地仍保留旧字符串指纹并将类型与同一指纹绑定。首轮发送 KEXINIT 前按已验签的密钥类型重排，重协商使用本会话已接受的类型。RSA 裸键优先 `rsa-sha2-512/256`，不提升 SHA-1；证书与裸键仍严格验证协商算法和底层指纹。旧记录只在验签且原指纹匹配后条件补写。不同类型不等于换钥，也不能视为首次连接；仅原记录无类型且远端另有 RSA-SHA2 时提供显式一次验证机会，针对精确路由与原指纹、另取保存服务器票据，不更换信任。分享（含跳板）与 MCP 不提供补写或换信。
+
 24. **Command snippets** - 按 `user_id` 行级隔离存于 UserDBDO（名称≤50、命令≤2000、每用户≤100 条），所有 CRUD 均 `WHERE user_id = ?`；匿名用户降级 `localStorage`（`cloudssh_snippets`）。插入默认不自动回车（`insertSnippet` 单行走 `fillInput`、多行走 `xterm paste`），一次性分享会话中隐藏入口。
 
 25. **One-time SSH sharing** - Sharing is always available for signed-in owners of eligible saved SSH servers; links are never created automatically. A link contains only a 256-bit capability, persists only its hash, can be claimed once, and exchanges for a one-minute connection ticket. After ticket consumption, configuration fetch/decode/finalization failures persist `closed` before attempting a sanitized `session.connection_failed` audit and owner metadata notification; the ticket is NEVER restored or replayed. Audit/owner notification are best-effort if those services/storage fail; terminal persistence itself still depends on available DO storage. Recheck revocation/expiry after awaited setup before returning credentials. Creation requires route-scoped verified host fingerprints for the target and every jump hop. Share policy is issued only by SSHShareDO/UserDBDO and must disable Agent, OS detection, host-key mutation, metadata mutation, keyboard-interactive auth, and reconnect while permitting only Terminal and optional SFTP. Record lifecycle, structured SFTP requests/results, and terminal output (not raw keystrokes); stop the session if audit storage fails or reaches 5 MiB/5000 events. Revocation and expiry must close the live SSHSessionDO — including detached sessions held in the 60s re-attach grace window (`detachedSessions`), which are NOT reachable through `this.sessions`. Preserve completed audit metadata if its saved-server record is later deleted.
@@ -470,7 +481,9 @@ release: 发布 vX.Y.Z <主题>版本（如 `release: 发布 v1.10.2 工作流�
 
 38. **Cloudflare 隧道连接（Cloudflare Tunnel WebSocket Carrier & Zero Trust Access）** - 为无公网 IP、无跳板机的内网服务器提供直连能力。底层通过 Cloudflare Tunnel 的 WebSocket Carrier 机制传输原始 SSH 二进制字节流；`src/worker/tunnel-stream.ts`（`TunnelWebSocketStream`）将出站 WebSocket 桥接为 WHATWG Streams，上层 SSH 协议栈完全复用。**载体消息边界**：cloudflared 2026.9.3/2026.10.0 的 TCP-over-WebSocket 路径经 `stream.Pipe` 使用 16KiB 复制缓冲，`websocket.Conn.Read` 读取整个消息后仅 `copy(reader, data)`、不保留超出部分；因此 `TunnelWebSocketStream` 必须在 **SSH 加密后**将每条出站 WebSocket 二进制消息限制为 ≤16KiB，并按原顺序完整发送所有尾片。SSH 通道载荷上限不含包头、padding、MAC/tag，单独缩小该上限不能替代载体分帧；此限制仅属于隧道适配器，不得施加到直连 TCP。**有界上传流水线**：`src/sftp-upload-policy.ts` 为前后端参数的唯一来源；隧道保留 32KiB SFTP 分片，允许 16 个并发写请求（512KiB 在途），浏览器确认窗口从 256KiB 启动、下限 128KiB、上限 2MiB、增量 128KiB，Worker 每确认 32KiB 即发送进度 ACK；进度阈值必须小于等于最小窗口以避免等待死锁。直连保持 128KiB 分片、16 并发（2MiB）、2–8MiB 启动/最大窗口与 256KiB ACK；大载体消息现有 2ms 节奏保留，放宽上传流水线不得绕过 16KiB 加密后消息边界。安全守卫与生命周期：隧道域名必须为合法的标准公开域名（`isValidTunnelHostname`，排除内网 IP 与单级主机名），经 DoH（`dns-check.ts`）严格检验非保留地址；出站握手 `fetch` 必须显式 `redirect: 'manual'`（默认 follow 会跟随 Zero Trust 的 302 到登录页而使 3xx 诊断分支失效，并把 Service Token 转发给重定向目标）；隧道连接不支持跳板机（`jump_server_id` 必须为 null）；隧道连接免除直连 TCP 443 端口拦截；流关闭时显式解绑事件监听器；支持 Cloudflare Zero Trust 的 Service Token（`cf_access_client_id` 与经过 AES-GCM 行级加密的 `cf_access_client_secret`，前端支持一键清除已存密钥）；隧道模式跳过自动 IPinfo 推断以保护私有域名隐私，但允许用户手动指定 DO 区域（Location Hint）以就近调度并消除跨洋三角路由；卡片显示 CF 隧道标识与域名快捷复制；隧道模式下服务器表单隐藏端口字段（域名输入占满整行），卡片仅展示域名不显示端口——连接只看域名，实际 SSH 端口由内网 cloudflared ingress 配置决定，端口字段仅作存储记录（缺省时保存回落 22）。
 
-39. **单管理员密码登录（与 GitHub OAuth 互斥，密码优先）** - 认证模式由环境变量在部署时决定，运行时单一激活：`ADMIN_PASSWORD_HASH` 非空即密码模式（优先级最高，GitHub 配置原地保留但路由 501 禁用，前端入口整体替换为管理员登录）；置空/删除即刻退回 GitHub 模式（GitHub 侧配置与数据零影响）；哈希非空但格式损坏 → fail closed（登录 500、`/api/config` 暴露 `passwordHashInvalid`、前端错误面板），**绝不静默回退**。本地管理员使用哨兵 `github_id = -1`（GitHub ID 恒为正数无碰撞）路由到专属 UserDBDO 实例 `idFromName('-1')`，零数据迁移；首次登录幂等 upsert 唯一用户行，密码模式下 GitHub OAuth 回调被 501 堵死（唯一的建用户入口），单用户排他性由“不存在注册路径”天然保证。会话令牌格式 `-1:<fp8>:<randomHex>`（fp8 = 哈希串 SHA-256 前 8 hex，内嵌密码代际指纹）：换 `ADMIN_PASSWORD_HASH` 即全灭旧会话，`getAuthenticatedUser` 在 Worker 侧校验指纹，无需 DO 清理。**双向模式门**：密码模式拒绝 GitHub 会话/一次性令牌，GitHub/匿名模式拒绝哨兵会话/令牌（`getAuthenticatedUser` + `/api/ssh` token 路径两处，防止模式切换后旧凭据残活）。登录验证采用客户端预拉伸（server relief）：浏览器按 `/api/config` 公开参数（盐/迭代数非机密）在本地跑 PBKDF2（Free 套餐 10ms CPU 上限使服务端高强度 KDF 不可行），Worker 仅做一次 SHA-256 + 恒时比对（`timingSafeEqualBytes` 手写恒时比较，勿改回非常时比较），原始密码永不离开浏览器；哈希生成入口（模式感知）：仅匿名模式（未配置任何登录方式）显示认证页脚「管理员密码登录设置」链接——GitHub 模式（含 `REQUIRE_AUTH` 强制面板）一律隐藏，既有用户升级后界面零变化；`#password-setup` URL 路由全模式可用（`main.ts` init 消费后从地址栏清除，README 引导 GitHub 实例切换与密码轮换）；坏哈希面板保留「重新生成」链接。生成器（`admin-hash-generator.ts`）供 Dashboard-only 部署用户在浏览器内用自定义密码生成，密码同样不出浏览器；另配 `scripts/hash-password.mjs`（本地 CLI）；生成器（`buildAdminPasswordHash`）、登录预拉伸（`stretchAdminPassword`）、服务端 `parseAdminPasswordHash` 与脚本四方口径必须一致（`tests/worker/password-auth.test.ts` 守护，格式 `pbkdf2$sha256$<iterations>$<salt-b64url>$<verifier-b64url>`）。防爆破三道防线：同源 Origin 校验（防跨站登录 CSRF）→ Turnstile（已配置时必验）→ 哨兵 DO 持久化登录节流（5 次连败后指数退避 60s×2^n 封顶 15 分钟，跨 isolate 权威；Worker 恒时比对后的布尔结果通过同一次 DO `attempt` 请求检查锁定并记账，中间不含异步等待，锁定期间即使密码正确也不重置；连败超 15 分钟衰减重置；公网部署建议开启 Turnstile，否则攻击者可持频造成持续锁定骚扰）。密码模式**不改变匿名 SSH 行为**，需强制登录请配合 `REQUIRE_AUTH=true`。模式切换为平行数据宇宙：密码模式期间新建数据留在哨兵 DO，切回 GitHub 不合并（旧 GitHub 数据即刻恢复）。前端：`auth-form.ts` 按 `authMode` 整体替换登录入口（按钮/强制登录面板/坏哈希错误面板三处文案同步），登录对话框复用 `auth-challenge-dialog` 样式类，错误按状态码映射 i18n 不回显后端原文；`server-list.ts` 对本地管理员 `avatar_url` 为 null 渲染首字母回退块，勿直接 `img.src = null`。
+39. **未绑定时的单管理员密码登录（与 GitHub OAuth 互斥，密码优先）** - 没有管理员 GitHub 映射时，认证模式由环境变量在部署时决定，运行时单一激活：`ADMIN_PASSWORD_HASH` 非空即密码模式（优先级最高，GitHub 配置原地保留但路由 501 禁用，前端入口整体替换为管理员登录）；置空/删除即刻退回 GitHub 模式（GitHub 侧配置与数据零影响）；哈希非空但格式损坏 → fail closed（登录 500、`/api/config` 暴露 `passwordHashInvalid`、前端错误面板），**绝不静默回退**。本地管理员使用哨兵 `github_id = -1`（GitHub ID 恒为正数无碰撞）路由到专属 UserDBDO 实例 `idFromName('-1')`，零数据迁移；首次登录幂等 upsert 唯一用户行，密码模式下 GitHub OAuth 回调被 501 堵死（唯一的建用户入口），单用户排他性由“不存在注册路径”天然保证。会话令牌格式 `-1:<fp8>:<randomHex>`（fp8 = 哈希串 SHA-256 前 8 hex，内嵌密码代际指纹）：换 `ADMIN_PASSWORD_HASH` 即全灭旧会话，`getAuthenticatedUser` 在 Worker 侧校验指纹，无需 DO 清理。**双向模式门**：密码模式拒绝 GitHub 会话/一次性令牌，GitHub/匿名模式拒绝哨兵会话/令牌（`getAuthenticatedUser` + `/api/ssh` token 路径两处，防止模式切换后旧凭据残活）。登录验证采用客户端预拉伸（server relief）：浏览器按 `/api/config` 公开参数（盐/迭代数非机密）在本地跑 PBKDF2（Free 套餐 10ms CPU 上限使服务端高强度 KDF 不可行），Worker 仅做一次 SHA-256 + 恒时比对（`timingSafeEqualBytes` 手写恒时比较，勿改回非常时比较），原始密码永不离开浏览器；哈希生成入口（模式感知）：仅匿名模式（未配置任何登录方式）显示认证页脚「管理员密码登录设置」链接——GitHub 模式（含 `REQUIRE_AUTH` 强制面板）一律隐藏，既有用户升级后界面零变化；`#password-setup` URL 路由全模式可用（`main.ts` init 消费后从地址栏清除，README 引导 GitHub 实例切换与密码轮换）；坏哈希面板保留「重新生成」链接。生成器（`admin-hash-generator.ts`）供 Dashboard-only 部署用户在浏览器内用自定义密码生成，密码同样不出浏览器；另配 `scripts/hash-password.mjs`（本地 CLI）；生成器（`buildAdminPasswordHash`）、登录预拉伸（`stretchAdminPassword`）、服务端 `parseAdminPasswordHash` 与脚本四方口径必须一致（`tests/worker/password-auth.test.ts` 守护，格式 `pbkdf2$sha256$<iterations>$<salt-b64url>$<verifier-b64url>`）。防爆破三道防线：同源 Origin 校验（防跨站登录 CSRF）→ Turnstile（已配置时必验）→ 哨兵 DO 持久化登录节流（5 次连败后指数退避 60s×2^n 封顶 15 分钟，跨 isolate 权威；Worker 恒时比对后的布尔结果通过同一次 DO `attempt` 请求检查锁定并记账，中间不含异步等待，锁定期间即使密码正确也不重置；连败超 15 分钟衰减重置；公网部署建议开启 Turnstile，否则攻击者可持频造成持续锁定骚扰）。密码模式**不改变匿名 SSH 行为**，需强制登录请配合 `REQUIRE_AUTH=true`。模式切换为平行数据宇宙：密码模式期间新建数据留在哨兵 DO，切回 GitHub 不合并（旧 GitHub 数据即刻恢复）。前端：`auth-form.ts` 按 `authMode` 整体替换登录入口（按钮/强制登录面板/坏哈希错误面板三处文案同步），登录对话框复用 `auth-challenge-dialog` 样式类，错误按状态码映射 i18n 不回显后端原文；`server-list.ts` 对本地管理员 `avatar_url` 为 null 渲染首字母回退块，勿直接 `img.src = null`。
+
+    **管理员 GitHub 绑定与换绑（#228）**：用户可跳过绑定；配置现有 OAuth App 后在管理员用户空间重验密码并完成一次性 GitHub OAuth，再同源明确确认。复用 `/api/auth/callback`（`bind.` 独立目的），HTTPS 同部署 Origin、Host-only cookie、5 分钟有界单槽、服务端仅保存状态摘要，绑定浏览器会话、密码哈希和映射代际。OAuth 结果只作为候选，不直接登录、不修改映射；禁止未授权直接指定 GitHub ID、禁止当前相同账号换绑、保留白名单且不与 Access 混用。首次确认在 `-1` UserDB 内同一 SQLite 事务退休本地账户、删除其站内行及本地加密密钥并写映射；不触及 GitHub 库的既有业务数据，不承诺跨 DO 物理清除独立审计留存或强制踢出已建立终端。换绑 CAS 只更新明确授权的新 GitHub 数据库路由和随机代际，不清除旧/新 GitHub 数据。绑定后正数 GitHub ID 为唯一浏览器管理员，密码登录不依赖上游；关闭密码不解绑，重新启用用新盐哈希。OAuth 与密码会话标记来源及映射代际，待用 SSH 票据还绑定发起会话；RDP/手机未完成绑定与待用能力带当前映射边界，并保留已注册设备的独立身份。MCP、RDP、移动设备等沿用账户 GitHub 数据与授权，不以 `hybrid` 新身份重建；旧账号停止在当前单管理员入口被接受。部署级映射不读跨请求缓存，权威失败关闭，不重建 `-1` 或回退匿名。
 
 40. **Responses Agent：个人运维助手，不是审计平台** - 使用标准 `/responses` 与 `store:false`，本地维护普通对话和原生工具调用；不依赖服务商响应链或 `/responses/compact`。保留标准 reasoning 续接字段与 assistant phase，但不展示或写入长期记忆；真实 item ID/call_id 不伪造，工具调用只在完整完成且参数有效后执行。停止/替换任务先清理旧 exec，历史编辑不撤销远端操作。任务上限固定为 175 步，不再根据进度评分反复扩展。
 
@@ -489,6 +502,8 @@ release: 发布 vX.Y.Z <主题>版本（如 `release: 发布 v1.10.2 工作流�
     **服务商预设**：在同一个 Responses 客户端发包前追加必要请求头，按规范化后的 HTTPS 来源及限定路径匹配，不猜测服务商、不改写 URL、不跟随重定向。OpenCode Go 仅匹配精确来源 `https://opencode.ai` 下 `/inference/go/v<版本号>` 或 `/inference/go/openai/v<版本号>`，版本号为无前导零的正整数；路径匹配只决定请求头，不代表上游支持 Responses；使用 CloudSSH 自身 User-Agent 和随机 `x-opencode-session`。主对话跨轮、工具续接和重试保持标识，重置轮换；摘要和后台记忆每次逻辑请求另用随机 ID，HTTP 重试复用，均不持久化。默认请求、凭据绑定、DNS 校验、提示词和工具策略不变；不提供任意请求头配置或客户端身份仿冒。
 
 41. **SFTP 上传续传、下载上限、校验与目录删除** - 下载保持 500MiB 上限，stat 为 0/未知时也必须按实际读取字节检查；恰好到达上限时最多探测额外 1 字节区分 EOF 与超限，超限报错并关闭句柄，不发送额外数据。前端下载结束/失败/取消统一释放分片和文件名，不能在队列空闲时保留大文件内存。上传按远端已写入大小续传，失败或取消时保留部分文件；浏览器通过 `sha256-stream.ts` 流式计算完整文件（含续传前缀）哈希，不得恢复整文件内存读取。上传完成后在远端校验工具可用时比对 SHA-256，不可用时不因校验本身阻止成功。直连/隧道窗口与 ACK 必须使用共享策略（见 #38），4 秒 ACK 等待恢复仍受最大窗口限制，不得无限放开。非空目录删除先尝试 `rmdir`，通用 `Failure` 才触发递归遍历；它不是 `ENOTEMPTY` 的确切证明，权限等失败仍应报告。目录句柄必须关闭，跳过 `.` / `..`，拒绝带路径分隔符/NUL 的子条目，符号链接按文件删除而非递归进入。`SFTPDeleteBudget` 整棵树共享上限：50,000 条目、16MiB 累计条目估算内存、100,000 次请求（含预留 CLOSE）、深度 64、5 分钟；每目录最多 10,000 条目与 8MiB 估算内存，READDIR 最多 1024 次、连续 3 次空批次即失败。截断/预算耗尽必须明确报错，不对截断目录做部分删除；此前已完成的兄弟目录/文件删除不会回滚。deadline 传入 OPENDIR/READDIR/REMOVE/RMDIR 请求等待，超时后最多额外 5s 做一次句柄清理；清理失败仍不能保证远端句柄成功释放。UI 列表保留 2000 条上限，计数恰好到上限时再读 EOF 区分完整与截断。
+
+    **SFTP 混合拖放上传（#229）**：文件行仅在 Shift 左键按下时拦截浏览器原生选区，仍由既有 click 委托做范围选择；不全局禁用文本选择。工具栏仍只选文件；拖放同步捕获文件系统条目，不把 `FileList` 的目录占位当普通文件。仅接受已加载的目标目录；批次绑定拖放时的目录与连接代际。预扫描最多 2,000 项、32 层、1MiB 累计 UTF-8 路径、单路径 4096 字节和 20s；先扫描完整计划再写入，保留空目录。不支持读取条目的浏览器仍可用文件选择器。目录按父级先行串行准备，Worker 用 LSTAT 仅合并普通目录，同名文件/软链接导致当前分支跳过；不能对抗并发远端路径替换。目录及取消回应绑定请求 ID，目录超时停止剩余批次，文件取消等到排在 OPEN/END 后的确认，未确认清理则重置 SFTP。按原上传策略处理文件冲突、续传与校验，不自动覆盖；取消或断线不回滚已完成操作或部分文件。
 
     **SFTP 软链接导航（#186）**：双击、右键打开与编辑入口仅对所打开的软链接按需 `STAT`（跟随链接），目录进入、文件按目标大小沿用编辑/串行下载；不为整份目录列表逐项查询。`SFTPLinkResolver` 最多保留一个 15s 在途请求，使用随机 `requestId` 与原路径绑定，Worker 成功及错误响应均回传有界 ID；带 ID 的迟到响应不得交给编辑器的无 ID 冲突检查。导航、面板隐藏/销毁和连接切换/关闭均取消待决打开。绝对路径直接 `OPENDIR` 并原样返回，保留 `/root/to_dir` 等逻辑路径及返回上级语义；仅初始主目录/相对路径使用 `REALPATH`。目标类型只用于打开，不得改写目录条目的 `type/isDir/isLink`，删除目录链接始终发送 `sftp_delete` 删除链接本身，绝不能据目标类型触发递归删除。
 

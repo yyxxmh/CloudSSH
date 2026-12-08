@@ -173,12 +173,18 @@ describe('UserDB jump connection resolution', () => {
               ['region', 'inferred_hint', 'tags', 'os', 'jump_server_id'].map((name) => ({ name })),
           };
         }
-        if (query === 'SELECT * FROM servers WHERE id = ?' || query === 'SELECT user_id FROM servers WHERE id = ?') {
+        if (
+          query === 'SELECT * FROM servers WHERE id = ?' ||
+          query === 'SELECT user_id FROM servers WHERE id = ?' ||
+          query === 'SELECT user_id, credential_id FROM servers WHERE id = ?' ||
+          (query.includes('FROM servers s') && query.includes('WHERE s.id = ?'))
+        ) {
           const row = servers.get(Number(values[0]));
           return { toArray: () => (row ? [row] : []) };
         }
-        if (query.includes('SELECT fingerprint FROM known_hosts')) {
-          return { toArray: () => [{ fingerprint: `fp:${String(values[1])}` }] };
+        if (query.includes('FROM known_hosts WHERE')) {
+          return { toArray: () => [{ fingerprint: `fp:${String(values[1])}`,
+            key_type: values[1] === 'c.example.com' ? 'ssh-rsa' : 'ssh-ed25519' }] };
         }
         if (query.includes('SELECT github_id FROM users')) {
           return { toArray: () => [{ github_id: 99 }] };
@@ -227,6 +233,8 @@ describe('UserDB jump connection resolution', () => {
     expect(config.locationHint).toBe('weur');
     expect(config.jumpHosts.map((hop) => hop.name)).toEqual(['C', 'A']);
     expect(config.jumpHosts[0].knownHostIdentity).toBe('c.example.com');
+    expect(config.jumpHosts[0].expectedHostKeyType).toBe('ssh-rsa');
+    expect(config.expectedHostKeyType).toBe('ssh-ed25519');
     expect(config.jumpHosts[1].knownHostIdentity).toContain('jump:1@c.example.com:22|10.0.0.2');
     expect(config.knownHostIdentity).toContain('1@c.example.com:22>2@10.0.0.2:22|10.0.0.3');
 

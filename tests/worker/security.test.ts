@@ -20,10 +20,12 @@ import type { Env } from '../../src/types';
 // 攻击路径。DO stub 与 global.fetch 用 vi.fn() mock。
 // =====================================================================
 
+import { withUnboundAdmin } from './fixtures/unbound-admin';
+
 // 动态 import worker default，避免在 mock 设置前触发模块顶层副作用
 async function loadWorker() {
   const mod = await import('../../src/worker/index');
-  return mod.default;
+  return withUnboundAdmin(mod.default);
 }
 
 // ---------- mock helpers ----------
@@ -91,7 +93,7 @@ afterEach(() => {
 describe('Cookie API 写请求的同源边界', () => {
   it.each([
     ['POST', '/api/servers'], ['PUT', '/api/servers/7'], ['DELETE', '/api/servers/7'],
-    ['POST', '/api/known-hosts'], ['POST', '/api/snippets'], ['PUT', '/api/user/theme'],
+    ['POST', '/api/known-hosts'], ['PUT', '/api/known-hosts'], ['POST', '/api/snippets'], ['PUT', '/api/user/theme'],
     ['POST', '/api/auth/logout'],
   ])('rejects same-site cross-origin %s %s before using a session', async (method, path) => {
     const worker = await loadWorker();
@@ -462,7 +464,7 @@ describe('安全 — 越权防护（IDOR）', () => {
 
     const req = makeRequest('/api/servers', {
       method: 'POST',
-      cookies: { session: 'legit_session' },
+      cookies: { session: '1:legit_session' },
       body: { name: 'evil-server', user_id: 999, host: '1.2.3.4' },
     });
 
@@ -500,7 +502,7 @@ describe('安全 — 越权防护（IDOR）', () => {
 
     const req = makeRequest('/api/servers/42', {
       method: 'PUT',
-      cookies: { session: 'legit_session' },
+      cookies: { session: '1:legit_session' },
       body: { name: 'hijacked', user_id: 999 },
     });
 
@@ -695,7 +697,7 @@ describe('安全 — SSRF 接缝（AI base_url）', () => {
 
     const req = makeRequest('/api/ai/config', {
       method: 'PUT',
-      cookies: { session: 'legit_session' },
+      cookies: { session: '1:legit_session' },
       body: { base_url: 'http://192.168.1.1/v1', model: 'gpt-4' },
     });
 
