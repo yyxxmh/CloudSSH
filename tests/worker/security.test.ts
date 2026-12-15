@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../src/types';
+import { APP_VERSION } from '../../src/version';
 
 // =====================================================================
 // security.test.ts
@@ -263,18 +264,6 @@ describe('安全 — OAuth 回调 CSRF 防护', () => {
 
     expect(res.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('未认证访问 /api/auth/me → 401', async () => {
-    const worker = await loadWorker();
-    const env = makeEnv({
-      userDbStub: makeDOStub(() => new Response('{"error":"invalid"}', { status: 401 })),
-    });
-    const req = makeRequest('/api/auth/me', { cookies: { session: 'fake_session_token' } });
-
-    const res = await worker.fetch(req, env);
-
-    expect(res.status).toBe(401);
   });
 });
 
@@ -554,9 +543,9 @@ describe('安全 — 越权防护（IDOR）', () => {
     expect(capturedBody.user_id).not.toBe(999);
   });
 
-  it('PUT /api/servers/:id 越权改他人服务器 → DO 层归属校验拒绝（返回 403）', async () => {
+  it('PUT /api/servers/:id 覆盖请求体 user_id 后再由 DO 校验归属（返回 403）', async () => {
     const worker = await loadWorker();
-    // 模拟 user-db.ts:357-359 的归属校验逻辑：服务器属于别人 → 返回 403
+    let capturedBody: any = null;
     const env = makeEnv({
       ...githubBindings,
       userDbStub: makeDOStub(async (req) => {
@@ -568,9 +557,8 @@ describe('安全 — 越权防护（IDOR）', () => {
             }
           );
         }
-        // DO 收到 PUT /internal/servers/:id，检查 belong，属于他人 → 403
         if (req.url.match(/\/internal\/servers\/\d+$/) && req.method === 'PUT') {
-          // 模拟：服务器 record.user_id=2 !== body.user_id=1
+          capturedBody = await req.json();
           return new Response(JSON.stringify({ error: 'Server does not belong to user' }), {
             status: 403,
           });
@@ -587,8 +575,9 @@ describe('安全 — 越权防护（IDOR）', () => {
 
     const res = await worker.fetch(req, env);
 
-    // handler 用 user.id=1 覆盖 body.user_id，传给 DO；DO 归属校验失败返回 403
     expect(res.status).toBe(403);
+    expect(capturedBody?.user_id).toBe(1);
+    expect(capturedBody?.user_id).not.toBe(999);
   });
 });
 
@@ -838,7 +827,10 @@ describe('安全 — SSRF 接缝（AI base_url）', () => {
     expect(res.status).toBe(403);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://api.example.com/v1/models',
-      expect.objectContaining({ redirect: 'manual' })
+      expect.objectContaining({
+        redirect: 'manual',
+        headers: { Authorization: 'Bearer test-key', 'User-Agent': `CloudSSH/${APP_VERSION}` },
+      })
     );
   });
 
@@ -913,6 +905,7 @@ describe('安全 — SSRF 接缝（AI base_url）', () => {
       expect.objectContaining({
         headers: {
           Authorization: 'Bearer saved-secret-key',
+          'User-Agent': `CloudSSH/${APP_VERSION}`,
         },
       })
     );

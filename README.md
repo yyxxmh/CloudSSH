@@ -56,12 +56,13 @@
   - [通过 GitHub 绑定自动部署](#推荐通过-github-绑定自动部署)
   - [自动同步上游版本](#sync-upstream)
   - [可配置环境变量](#可配置环境变量)
-  - [登录与安全验证（Access / 管理员密码 / Turnstile / GitHub OAuth）](#可选启用-cloudflare-zero-trust-access-登录)
+  - [登录与安全验证（Access / 管理员密码 / Turnstile / GitHub OAuth）](#登录与安全验证配置按需任选)
 - [使用指南](#usage-guide)
   - [Windows 远程桌面](#windows-rdp)
   - [通过 Cloudflare 隧道连接内网服务器](#通过-cloudflare-隧道连接内网服务器)
   - [使用 SSH 跳板服务器](#使用-ssh-跳板服务器)
   - [使用一次性 SSH 分享](#使用一次性-ssh-分享)
+  - [配置服务器到期与自动续期提醒](#expiry-reminders)
   - [配置目标服务器使用 Cloudflare SSH CA](#配置目标服务器使用-cloudflare-ssh-ca)
   - [配置 AI 运维助手（Responses API）](#配置-ai-运维助手responses-api)
 - [开发说明](#development)
@@ -104,7 +105,7 @@
 ### SSH 协议与连接管理
 
 - **自研 TypeScript SSH-2.0 协议栈**：零外部 SSH 库依赖，基于 Web Crypto API 实现传输、加密与通道多路复用；兼容 `SSH_MSG_NEWKEYS` 同 TCP 分包合并及 Dropbear 等轻量服务端。
-- **多种认证方式**：支持密码（含显式空密码）、RFC 4252 §5.2 `none` 无认证、RFC 4256 多轮 `keyboard-interactive`、Ed25519 / ECDSA P-256/P-384/P-521 / RSA-SHA2 私钥、OpenSSH 用户证书，以及 Access 模式下的 Cloudflare 原生短期 SSH CA 证书。
+- **多种认证方式与凭据库**：支持密码（含显式空密码）、RFC 4252 §5.2 `none` 无认证、RFC 4256 多轮 `keyboard-interactive`、Ed25519 / ECDSA P-256/P-384/P-521 / RSA-SHA2 私钥、OpenSSH 用户证书，以及 Access 模式下的 Cloudflare 原生短期 SSH CA 证书；内置账户级 **SSH 凭据库**，可集中管理与轮换多机复用的密码/私钥（含指纹校验、引用计数与删除保护）。
 - **多跳 SSH 跳板机**：登录用户可将已保存服务器串联为最多 3 级 `direct-tcpip` 跳板链，无需远端安装 `nc`/`socat`；每一跳独立完成认证并按完整路径隔离 TOFU 指纹。
 - **Cloudflare 隧道直连内网**：通过 Cloudflare Tunnel（`cloudflared`）WebSocket Carrier 直连无公网 IP、无开放端口的内网主机，可选配 Zero Trust Service Token（Client ID / Client Secret），无缝复用 SSH、SFTP 与 AI Agent。
 - **一次性 SSH 分享**：所有者可为已保存 SSH 服务器签发限领一次的临时链接（不含明文凭据），支持接收方终端/SFTP 使用、设备绑定断线 60 秒内恢复、所有者随时撤销及终端输出/SFTP 审计。
@@ -114,27 +115,28 @@
 
 - **高性能终端与交互**：集成 xterm.js（WebGL 加速与未确认输出背压闸门）、`Ctrl/Cmd+Shift+F` 检索、`Cmd/Ctrl+Shift+K` 清屏、一键导出完整 `.txt` 日志、远端 OSC 52 前台复制与鼠标选区自动复制、IP 视觉掩码与一键复制完整地址。
 - **单页多标签会话**：同一页面可打开多个相互隔离的 SSH/SFTP 标签页，支持双击内联重命名、右键菜单（克隆/关闭其他/关闭当前）以及从服务器列表按 `Esc` 或按钮一键返回终端。
-- **SFTP 图形化文件管理与在线编辑**：基于 SFTP v3 与终端并行运行，支持面包屑路径导航、双向多维排序（目录置顶）、单选/`Cmd+点击`/`Shift` 连选/全选、批量下载与递归删除、软链接按需解析、新建空白文件、文件与文件夹混合拖放上传（保留层级和空目录）、断线断点续传；内置 CodeMirror 在线编辑器（≤2MB 文本，UTF-8 可保存 / GB18030 只读，保留 BOM 与换行符，保存前检测远端变更冲突并支持自动换行切换）。
+- **SFTP 图形化文件管理与在线编辑**：基于 SFTP v3 与终端并行运行，支持面包屑路径导航、双向多维排序（目录置顶）、单选/`Cmd+点击`/`Shift` 连选/全选、批量下载与**文件夹/混合多选流式 ZIP 打包下载**、递归删除、软链接按需解析、新建空白文件、文件与文件夹混合拖放上传（保留层级和空目录）、断线断点续传；内置 CodeMirror 在线编辑器（≤2MB 文本，UTF-8 可保存 / GB18030 只读，保留 BOM 与换行符，保存前检测远端变更冲突并支持自动换行切换）。
 - **原生 `trzsz` 文件传输**：支持 `trz` / `tsz` 命令与文件拖拽直传（兼容 `tmux` 会话）。
 - **触屏与移动端精细操作**：适配软键盘与安全区、快捷组合键栏、独立「选择」触摸手柄与边缘滚动、本地持久化 12–18px/自动字号、手动粘贴弹窗（≤65,536 字符）、主动切换/离开传输中断确认，以及移动端后台切回 WebSocket 心跳与重连恢复；详见 [移动端交互说明](docs/mobile-ux.md)。
-- **安装到主屏幕（PWA）**：iPhone / iPad 在 Safari 选择「共享 → 添加到主屏幕」，Android 在 Chrome 选择「安装 CloudSSH」。直接使用本站网页账号，无需签名和设备配对。连接需要网络。旧 iPhone 开发预览版用户请先阅读[安装与迁移说明](docs/mobile-demo.md)，升级会清除原生设备授权，保留云端档案。
+- **安装到主屏幕（PWA）**：iPhone / iPad 在 Safari 选择「共享 → 添加到主屏幕」，Android 在 Chrome 选择「安装 CloudSSH」。直接使用本站网页账号，无需签名和设备配对，连接需要网络；详见 [移动端安装与交互说明](docs/mobile-ux.md#安装到主屏幕pwa)。
 
 ### 界面、主题与本地化
 
 - **Theme V4 与液态玻璃交互**：内置 Standard Dark、Standard Light、Cyberpunk 与 Liquid Glass 四款主题，终端抽屉采用悬浮液态分段切换器与物理弹簧滑块；支持渐进动画降级（`prefers-reduced-motion`）与无障碍焦点环。
 - **多套自定义主题与编辑器**：支持在前端管理最多 20 套自定义主题（已登录用户跨设备云同步，匿名用户保存于浏览器本地），配套 [GitHub Pages 可视化主题编辑器](https://newbietan.github.io/CloudSSH/theme-editor/) 实时预览与导出 JSON。
 - **自托管字体、多语言与响应式**：随包分发 Material Symbols Outlined 与 JetBrains Mono 字体/图标，不再依赖 Google Fonts（详见 [字体本地化说明](docs/local-fonts.md)）；内置简体中文、繁體中文与英文切换；已保存 SSH 与 Windows 卡片统一标签筛选、搜索、排序与分页（桌面/平板每页 6 张、手机 3 张），匿名连接支持 AES-256-GCM 本地加密保存最近 5 条记录。
+- **服务器到期与自动续期提醒**：同时覆盖已保存的 Linux（SSH）与 Windows Server（RDP）服务器，支持设置到期日及按月/按季/按年自动续期（按账单锚定日顺延并处理月末日期）；临近 1 天到期/自动续费或已过期时在卡片与顶部汇总栏高亮提醒，支持一键筛选与按到期时间排序；可选配置账户级 **Telegram Bot** 或 **飞书/Lark 官方自定义机器人**，由 `UserDBDO` Alarm 按当地时区 09:00 主动推送汇总通知（凭据经 AES-256-GCM 加密保存，消息仅含服务器名称与到期日）。
 
 ### Windows 远程桌面（内置）
 
 - **全内置、多线路直连与备用中继**：HTTPS 登录后即可添加与打开 Windows Server，无需额外开关；支持 **连接器（WebRTC 直连）**、**公网 IPv4/IPv6/DDNS + 端口（默认 3389）** 与 **Cloudflare Tunnel** 三种线路，登录前直连失败时按配置静默回落至公网或隧道中继。
 - **协议兼容与安全确认**：随包 FreeRDP 3.33.1 WASM 强制启用 TLS + NLA，内置 Windows Server 2025（TLS 1.3 `psk_key_exchange_modes`）与 NTLMv2 客户端响应兼容修正；首次连接核对叶证书 SHA-256 指纹，指纹变更时支持原地「更新指纹并连接」，无需删设备或重绑连接器。
-- **画质控制与首帧前诊断**：支持工具栏内延迟详情（WebRTC RTT / 通道峰值 / 浏览器待读取 / Windows 上报 RDP RTT）、整画布缩放全屏与动态分辨率（DISP），以及首帧前阶段和绑定诊断；详见 [RDP 配置与限制](docs/rdp.md) 与 [Windows 连接器指南](docs/rdp-peer.md)。
+- **原生虚拟通道、画质控制与诊断**：WebRTC 与中继双线均支持 FreeRDP 原生**双向文本/图片剪贴板**（含暂停开关与手动收发面板）、**`\\tsclient\CloudSSH` 虚拟共享盘文件传输**（单文件 128 MiB / 总暂存 256 MiB）、**远程音频播放/静音**与系统快捷键菜单（`Ctrl+Alt+Del`、`Win`、`Alt+Tab` 等）；内置工具栏延迟详情（WebRTC RTT / 通道峰值 / 浏览器待读取 / Windows 上报 RDP RTT）、整画布缩放全屏与动态分辨率（DISP），以及首帧前阶段和绑定诊断；详见 [RDP 配置与限制](docs/rdp.md) 与 [Windows 连接器指南](docs/rdp-peer.md)。
 
 ### 命令片段、AI 运维助手与外部 MCP
 
 - **抽屉式命令片段库**：滑出式抽屉面板不遮挡终端，支持分类胶囊筛选、模糊搜索、`{{var}}` 参数占位符替换、一键复制或填入/执行（每账户最多 100 条隔离存储，匿名自动降级本地）。
-- **内置 AI 运维助手与记忆**：通过 BYOK 接入标准无状态 Responses API（`store:false`），内置 10 个运维工具（危险操作独立确认）、终端选区附件、自动上下文摘要与预算、已保存配置/知识/完整凭据直接复用，以及由 UserDBDO Alarm 后台提炼的可读工作历程；详见 [上下文与记忆说明](docs/agent-context-memory.md)。
+- **内置 AI 运维助手与记忆**：通过 BYOK 接入标准无状态 Responses API（`store:false`，支持内置服务商预设如 OpenCode Go），具备**稳定提示词前缀缓存与实时缓存命中率统计**、10 个运维工具（危险操作独立确认）、终端选区附件、自动上下文摘要与预算、已保存配置/知识/完整凭据直接复用，以及由 UserDBDO Alarm 后台提炼的可读工作历程；详见 [上下文与记忆说明](docs/agent-context-memory.md)。
 - **外部 AI 助手（MCP）**：支持为 Claude Code、Cursor 等客户端生成账户唯一长期配置（支持手动密钥轮换，旧 Key 立即失效）、按服务器粒度独立授权（`read` / `write` / `exec` / `context`）、Access Service Token 组合配置与按日分组的操作日志；详见 [MCP 接入说明](docs/mcp.md)。
 
 </details>
@@ -158,7 +160,7 @@ flowchart TB
     subgraph "Cloudflare Edge Network"
         Worker["Worker<br/>路由 + API"]
         SSH_DO["SSHSessionDO<br/>SSH 会话管理"]
-        User_DO["UserDBDO<br/>用户数据 / 片段 / 长期记忆 / 设备"]
+        User_DO["UserDBDO<br/>用户数据 / 片段 / 长期记忆 / 设备 / 到期提醒"]
         Share_DO["SSHShareDO<br/>分享凭证 + 会话审计"]
         MCP_DO["MCPExecutionDO<br/>无头 SSH/SFTP"]
         RdpAuth_DO["RdpAuthorityDO<br/>RDP 设备签名权威"]
@@ -261,7 +263,7 @@ Fork 仓库可使用内置的 `Sync upstream` 工作流同步官方 `main` 分�
 
 **从旧版升级**：
 - `REQUIRE_GITHUB_AUTH` 已更名为 `REQUIRE_AUTH`；原先要求强制登录的生产实例请在升级前将 `REQUIRE_AUTH` 设为 `"true"`。
-- `ENABLE_RDP`、`MAX_CONNECTIONS`、`ENABLE_SSH_SHARING`、`STRICT_HOST_KEY_VERIFY` 与 `CF_ACCESS_TEAM_NAME` 均已移除；旧配置不再关闭分享、RDP 或跳过主机验签，SSH CA 团队名改为界面手填（已保存配置不变）。
+- `ENABLE_RDP`、`MAX_CONNECTIONS`、`ENABLE_SSH_SHARING`、`STRICT_HOST_KEY_VERIFY`、`CF_ACCESS_TEAM_NAME`、`MOBILE_API_ENABLED` 与 `RDP_P2P_SECRET` 均已移除；旧配置不再关闭分享/RDP、跳过主机验签或启用原生预览接口，SSH CA 团队名改为界面手填（已保存配置不变）。
 
 </details>
 
@@ -319,7 +321,7 @@ Fork 仓库可使用内置的 `Sync upstream` 工作流同步官方 `main` 分�
 
 1. **添加设备**：选择「添加服务器 → Windows Server」。默认「**连接器**」模式无需公网 IP 或入站端口；如需备用中继或直接中继，可配置公网 IPv4 / IPv6 / 域名（含 DDNS）+ TCP 端口（默认 `3389`）或 Cloudflare Tunnel 域名，并填写 Windows 用户名（默认 `Administrator`）、密码及可选域。
 2. **绑定连接器（推荐）**：在设备页面点击「下载并绑定此设备」，将[专用安装包](docs/rdp-peer.md)传到目标 Windows 完整解压并运行安装器，服务上线即自动绑定，无需绑定码或 Worker Secret。
-3. **打开桌面与证书确认**：默认优先 WebRTC 直连，登录前失败时静默切至已配置的备用中继。首次连接请核对 Windows 证书 SHA-256 指纹；若日后计划内换证，核对新指纹后点击「更新指纹并连接」即可，无需删除设备或重绑连接器。工具栏「返回」仅断开桌面不注销 Windows；全屏支持自适应缩放与动态分辨率（DISP），点击延迟读数可查看通道峰值与首帧前诊断。详见 [RDP 配置与限制](docs/rdp.md) 与 [连接器指南](docs/rdp-peer.md)。
+3. **打开桌面、虚拟通道与证书确认**：默认优先 WebRTC 直连，登录前失败时静默切至已配置的备用中继。首次连接请核对 Windows 证书 SHA-256 指纹；若日后计划内换证，核对新指纹后点击「更新指纹并连接」即可，无需删除设备或重绑连接器。工具栏提供「返回」（仅断开桌面不注销 Windows）、双向文本/图片剪贴板、`\\tsclient\CloudSSH` 共享盘文件传输、远程音频静音、系统快捷键菜单、全屏缩放/动态分辨率（DISP）以及延迟与首帧前诊断。详见 [RDP 配置与限制](docs/rdp.md) 与 [连接器指南](docs/rdp-peer.md)。
 
 ### 通过 Cloudflare 隧道连接内网服务器
 
@@ -343,6 +345,15 @@ Fork 仓库可使用内置的 `Sync upstream` 工作流同步官方 `main` 分�
 
 > [!WARNING]
 > 分享链接持有者可使用所有者保存的凭据操作 Shell 与 SFTP，请按临时密码妥善传递。遇到指纹变动或 `keyboard-interactive`/MFA 挑战时会中止；审计保存服务端返回的 PTY 输出（不含原始击键，不可视为目标机强审计），单次审计上限为 5 MiB 或 5,000 条事件，写满或写入失败时将关闭会话。
+
+<a id="expiry-reminders"></a>
+
+### 配置服务器到期与自动续期提醒
+
+已登录用户可为保存的 **Linux（SSH）** 与 **Windows Server（RDP）** 服务器统一管理到期日期与续费提醒：
+
+1. **设置到期日与自动续期**：在添加或编辑服务器表单底部可选填写到期日，并可开启「**是否自动续期**」选择 **按月 / 按季 / 按年** 周期（到期后按账单锚定日自动顺延并兼容月末日期）。剩余 ≤1 天到期/自动续费或已过期时，服务器卡片与列表顶部横幅自动高亮提示，支持点击「查看」快速筛选以及按到期时间排序。
+2. **可选配置外部推送**：点击用户空间右上角提醒图标，按需启用 **Telegram Bot**（Bot Token + Chat ID）或 **飞书/Lark 官方自定义机器人**（仅支持 `open.feishu.cn` / `open.larksuite.com` 域名，支持可选 HMAC-SHA256 签名密钥）并可发送测试推送。系统自动匹配当前浏览器时区，于目标日当地 **09:00** 由 `UserDBDO` Alarm 合并推送汇总消息；所有推送凭据以 AES-256-GCM 加密保存，推送正文仅包含服务器名称与到期日，不含 IP、用户名与密码。
 
 ### 配置目标服务器使用 Cloudflare SSH CA
 
@@ -462,6 +473,7 @@ CloudSSH/
 | [Leon Xu (@xuthuslei)](https://github.com/xuthuslei)      | 提供 `SSH_MSG_NEWKEYS` 同批报文解析修复（[PR #88](https://github.com/newbietan/CloudSSH/pull/88)）与跳板认证时序修复（[PR #109](https://github.com/newbietan/CloudSSH/pull/109)） |
 | [DAVID TB (@tbdavid2019)](https://github.com/tbdavid2019) | 贡献繁体中文（台灣）界面与本地化词典，扩展前端语言切换与主题编辑器繁中支持（#147）                                       |
 | [Zhao Hailong (@GrothKeiran)](https://github.com/GrothKeiran) | 主站与主题编辑器的字体/图标本地化、图标子集裁剪脚本与清单、许可证及单 HTML 构建适配（[#188](https://github.com/newbietan/CloudSSH/pull/188)） |
+| [vtrois white (@vtroisWhite)](https://github.com/vtroisWhite) | 为 AI 模型列表与 Responses 请求补充默认 `User-Agent`，修复前置网关因缺少 UA 拦截返回 403 的兼容性问题（[PR #243](https://github.com/newbietan/CloudSSH/pull/243)） |
 
 以上名单记录通过 Pull Request 贡献的用户，贡献说明依据 PR 与实际采纳的改动整理。同一贡献者在历史中可能使用过不同的 Git 作者名称或邮箱。完整提交记录请参阅 [GitHub Contributors](https://github.com/newbietan/CloudSSH/graphs/contributors)。欢迎通过 Issue 和 Pull Request 参与项目建设。
 

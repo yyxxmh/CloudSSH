@@ -1,5 +1,6 @@
 import type { LegacyRsaRetry } from '../../src/known-hosts-schema';
 import { AIConfigPanel } from './ai-config';
+import { ExpiryReminderPanel } from './expiry-reminders';
 import { openAdminHashGeneratorDialog } from './admin-hash-generator';
 import { closeAdminGitHubBinding, consumeAdminGitHubReturn, openAdminGitHubBinding } from './admin-github-binding';
 import { ConnectionForm } from './auth-form';
@@ -24,7 +25,6 @@ import {
   type BuiltInThemeName,
   isBuiltInTheme,
   normalizeImportedTheme,
-  THEME_MAX_BYTES,
 } from './theme';
 import { LiquidSegmentedThemeControl } from './theme-segmented';
 import { LiquidSegmentedDrawerControl } from './drawer-segmented';
@@ -290,6 +290,7 @@ function deactivateTerminalView(): void {
 
 function showAuthSection(): boolean {
   closeAdminGitHubBinding();
+  expiryReminderPanel.close();
   const bindingButton = document.getElementById('admin-github-binding-btn') as HTMLButtonElement | null;
   if (bindingButton) {
     bindingButton.hidden = true;
@@ -685,9 +686,16 @@ document.getElementById('mobile-snippets-btn')?.addEventListener('click', toggle
 // ==================== AI Agent 面板设置 ====================
 
 const aiConfigPanel = new AIConfigPanel();
+const expiryReminderPanel = new ExpiryReminderPanel((summary) => {
+  serverList?.setRemindDaysBefore(summary.remind_days_before);
+});
 
 document.getElementById('ai-config-btn')?.addEventListener('click', () => {
   aiConfigPanel.show();
+});
+
+document.getElementById('expiry-reminder-btn')?.addEventListener('click', () => {
+  expiryReminderPanel.open();
 });
 
 document.getElementById('mobile-shortcuts-config-btn')?.addEventListener('click', () => {
@@ -790,46 +798,6 @@ function syncThemeSelectors(value: string): void {
   userThemeSegmentedControl?.syncFromSelect(value, true);
 }
 
-// 兼容全局/测试文件导入 input
-const globalImportThemeInput = document.getElementById('import-theme-input') as HTMLInputElement | null;
-globalImportThemeInput?.addEventListener('change', async (e) => {
-  const file = (e.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  if (file.size > THEME_MAX_BYTES) {
-    notify(t('theme.importFailed'), { title: t('theme.importTitle'), variant: 'danger' });
-    globalImportThemeInput.value = '';
-    return;
-  }
-
-  try {
-    const text = await file.text();
-    let rawJson: unknown;
-    try {
-      rawJson = JSON.parse(text);
-    } catch {
-      notify(t('theme.invalidJson'), { title: t('theme.importTitle'), variant: 'danger' });
-      return;
-    }
-
-    const data = normalizeImportedTheme(rawJson);
-    if (!data) {
-      notify(t('theme.importFailed'), { title: t('theme.importTitle'), variant: 'danger' });
-      return;
-    }
-
-    const baseFileName = file.name.replace(/\.[^/.]+$/, '').trim();
-    const themeName = data.name || baseFileName || t('theme.custom');
-    const newItem = await customThemeStore.addTheme(themeName, data);
-    await customThemeStore.selectTheme(newItem.id);
-    handleThemeSelection(CUSTOM_THEME_VALUE);
-    notify(t('theme.importSuccess'), { variant: 'success' });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : t('theme.importFailed');
-    notify(msg, { title: t('theme.importTitle'), variant: 'danger' });
-  }
-  globalImportThemeInput.value = '';
-});
-
 // 监听自定义主题仓库变动：若全部主题被删除且当前处于自定义主题，自动回退到内置主题
 customThemeStore.subscribe(() => {
   const current = localStorage.getItem('cloudssh_theme_selection');
@@ -915,25 +883,6 @@ async function saveThemeToCloud(
   } catch {
     return false;
   }
-}
-
-/** 登录态下回归内置主题时删除云端自定义主题槽（幂等：无行也成功） */
-export async function clearCloudTheme(): Promise<boolean> {
-  try {
-    const response = await fetch('/api/user/theme', { method: 'DELETE' });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
-/** 清除本地自定义主题缓存并从选择器移除自定义项（不影响当前生效的内置主题） */
-export function removeCustomThemeLocally(): void {
-  localStorage.removeItem('cloudssh_imported_theme');
-  for (const selector of themeSelectors) {
-    selector.querySelector(`option[value="${CUSTOM_THEME_VALUE}"]`)?.remove();
-  }
-  userThemeSegmentedControl?.removeCustomButton();
 }
 
 /**
